@@ -1,0 +1,111 @@
+{
+  "accuracy": 0.7795865862313698,
+  "macro_f1": 0.7787723766273923,
+  "weighted_f1": 0.7737844336338711,
+  "classification_report": {
+    "Normal": {
+      "precision": 0.6957203674658302,
+      "recall": 0.959221501390176,
+      "f1-score": 0.8064935064935065,
+      "support": 9711.0
+    },
+    "Suspicious": {
+      "precision": 0.7499081894968784,
+      "recall": 0.8358575521899304,
+      "f1-score": 0.7905536198219125,
+      "support": 2443.0
+    },
+    "Threat": {
+      "precision": 0.966728855721393,
+      "recall": 0.5984600577478345,
+      "f1-score": 0.7392700035667579,
+      "support": 10390.0
+    },
+    "accuracy": 0.7795865862313698,
+    "macro avg": {
+      "precision": 0.8041191375613672,
+      "recall": 0.7978463704426471,
+      "f1-score": 0.7787723766273923,
+      "support": 22544.0
+    },
+    "weighted avg": {
+      "precision": 0.8264939232765625,
+      "recall": 0.7795865862313698,
+      "f1-score": 0.7737844336338711,
+      "support": 22544.0
+    }
+  },
+  "confusion_matrix": [
+    [
+      9315,
+      328,
+      68
+    ],
+    [
+      255,
+      2042,
+      146
+    ],
+    [
+      3819,
+      353,
+      6218
+    ]
+  ],
+  "feature_columns": [
+    "protocol_type",
+    "service",
+    "flag",
+    "duration",
+    "src_bytes",
+    "dst_bytes",
+    "land",
+    "wrong_fragment",
+    "urgent",
+    "hot",
+    "num_failed_logins",
+    "logged_in",
+    "num_compromised",
+    "root_shell",
+    "su_attempted",
+    "num_root",
+    "num_file_creations",
+    "num_shells",
+    "num_access_files",
+    "num_outbound_cmds",
+    "is_host_login",
+    "is_guest_login",
+    "count",
+    "srv_count",
+    "serror_rate",
+    "srv_serror_rate",
+    "rerror_rate",
+    "same_srv_rate",
+    "diff_srv_rate"
+  ],
+  "train_rows": 125973,
+  "test_rows": 22544,
+  "augmented_train_rows": 126229,
+  "model_params": {
+    "n_estimators": 300,
+    "max_depth": 22,
+    "random_state": 42,
+    "class_weight": "balanced"
+  },
+  "adversarial_training": {
+    "malicious_pool": 58630,
+    "requested_fraction": 0.1,
+    "requested_samples": 5863,
+    "generated_samples": 256,
+    "max_adversarial_samples": 256,
+    "attack_params": {
+      "max_iter": 1,
+      "max_eval": 20,
+      "init_eval": 10,
+      "init_size": 5,
+      "target_label": "Normal"
+    }
+  },
+  "confusion_matrix_path": "C:\\Users\\Lenovo\\Desktop\\CPU\\CPU In-House Internship\\ai-soc-analyst\\phase1_confusion_matrix.png",
+  "model_output_path": "C:\\Users\\Lenovo\\Desktop\\CPU\\CPU In-House Internship\\ai-soc-analyst\\hardened_phase1_model.joblib"
+}

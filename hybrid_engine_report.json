@@ -1,0 +1,65 @@
+{
+  "accuracy": 0.7851756564939674,
+  "macro_f1": 0.7251556698006515,
+  "classification_report": {
+    "Normal": {
+      "precision": 0.8361735089078234,
+      "recall": 0.8893007929152508,
+      "f1-score": 0.8619192574479765,
+      "support": 9711.0
+    },
+    "Suspicious": {
+      "precision": 0.48785357737104823,
+      "recall": 0.6000818665575113,
+      "f1-score": 0.5381791483113069,
+      "support": 2443.0
+    },
+    "Threat": {
+      "precision": 0.8249918575616111,
+      "recall": 0.731376323387873,
+      "f1-score": 0.7753686036426712,
+      "support": 10390.0
+    },
+    "accuracy": 0.7851756564939674,
+    "macro avg": {
+      "precision": 0.7163396479468277,
+      "recall": 0.7402529942868784,
+      "f1-score": 0.7251556698006515,
+      "support": 22544.0
+    },
+    "weighted avg": {
+      "precision": 0.7932741587378673,
+      "recall": 0.7851756564939674,
+      "f1-score": 0.7869477182509395,
+      "support": 22544.0
+    }
+  },
+  "confusion_matrix": [
+    [
+      8636,
+      424,
+      651
+    ],
+    [
+      16,
+      1466,
+      961
+    ],
+    [
+      1676,
+      1115,
+      7599
+    ]
+  ],
+  "thresholds": {
+    "threat_threshold": 0.05,
+    "suspicious_threshold": 0.3
+  },
+  "anomaly_detector": {
+    "selected_contamination": 0.08,
+    "validation_score": 0.9462392472278182,
+    "validation_normal_precision": 0.948241437567194,
+    "validation_threat_like_recall": 0.9425208937404059
+  },
+  "unsupervised_model_path": "C:\\Users\\Lenovo\\Desktop\\CPU\\CPU In-House Internship\\ai-soc-analyst\\unsupervised_anomaly_detector.joblib"
+}

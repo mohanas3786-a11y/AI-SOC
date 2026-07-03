@@ -1,0 +1,3 @@
+# Incident d5aea78b-880b-479f-93fa-577f170e407f
+# Temporary reconnaissance quarantine rule. Replace $EXTERNAL_NET source host at deployment time.
+alert ip $EXTERNAL_NET any -> $HOME_NET any (msg:"AI-SOC temporary quarantine for scanner d5aea78b-880b-479f-93fa-577f170e407f"; flow:stateless; flags:0; classtype:attempted-recon; sid:9788809; rev:1;)
