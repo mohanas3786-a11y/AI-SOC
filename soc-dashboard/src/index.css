@@ -1,0 +1,54 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@layer base {
+  * {
+    scrollbar-width: thin;
+    scrollbar-color: #1e293b transparent;
+  }
+
+  ::-webkit-scrollbar {
+    width: 6px;
+    height: 6px;
+  }
+
+  ::-webkit-scrollbar-track {
+    background: transparent;
+  }
+
+  ::-webkit-scrollbar-thumb {
+    background-color: #1e293b;
+    border-radius: 3px;
+  }
+}
+
+@layer components {
+  .card {
+    @apply rounded-lg border border-zinc-800/60 bg-surface-card p-4 shadow-lg;
+  }
+
+  .badge-destructive {
+    @apply inline-flex items-center gap-1 rounded-full bg-destructive-muted/40 px-2.5 py-0.5 text-xs font-semibold text-destructive;
+  }
+
+  .badge-suspicious {
+    @apply inline-flex items-center gap-1 rounded-full bg-suspicious-muted/40 px-2.5 py-0.5 text-xs font-semibold text-suspicious;
+  }
+
+  .badge-normal {
+    @apply inline-flex items-center gap-1 rounded-full bg-normal-muted/40 px-2.5 py-0.5 text-xs font-semibold text-normal;
+  }
+
+  .glow-destructive {
+    box-shadow: 0 0 12px rgba(220, 38, 38, 0.25);
+  }
+
+  .glow-suspicious {
+    box-shadow: 0 0 12px rgba(245, 158, 11, 0.25);
+  }
+
+  .glow-normal {
+    box-shadow: 0 0 12px rgba(16, 185, 129, 0.25);
+  }
+}
