@@ -45,5 +45,5 @@ def get_db() -> Generator[Session, None, None]:
 
 
 def init_db() -> None:
-    from app.models import EnrichmentCache, Incident, IncidentNote, NotificationWebhook, PlaybookArtifact, TriageRule  # noqa: F401
+    from app.models import AlertChannel, BlockedIP, EnrichmentCache, ExternalIntegration, Incident, IncidentGroup, IncidentNote, NotificationWebhook, PlaybookArtifact, Report, SOCUser, SuppressionRule, TriageRule, UserPreferences  # noqa: F401
     Base.metadata.create_all(bind=engine)

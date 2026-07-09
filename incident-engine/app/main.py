@@ -7,6 +7,7 @@ import signal
 import sys
 import threading
 from contextlib import asynccontextmanager
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from fastapi import BackgroundTasks, Depends, FastAPI, HTTPException, Query, Request, WebSocket, status
@@ -19,30 +20,55 @@ from sqlalchemy import func, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from app.core.auth import get_current_user, create_access_token
+from app.core.auth import AuthUser, create_access_token, get_current_user, get_password_hash, require_role, verify_password
 from app.core.analyzer import _PIPELINE, compute_deep_analysis, process_and_score_incident
 from app.core.enrichment import enrich_ip
+from app.core.integrations import PROVIDER_CHECK, PROVIDER_SYNC
+from app.core.remediation import block_ip, unblock_ip
+from app.core.reporting import GENERATORS
+from app.core.suppression import evaluate_suppression
+from app.core.grouping import find_or_create_group
 from app.core.log_config import CorrelationIDMiddleware, setup_logging
 from app.core.metrics import instrumentator
 from app.core.mitigator import execute_mitigation
 from app.core.notifications import dispatch_webhooks
 from app.core.triage import evaluate_rules
 from app.database import engine, get_db, init_db
-from app.models import EnrichmentCache, Incident, IncidentNote, NotificationWebhook, PlaybookArtifact, TriageRule
+from app.models import AlertChannel, BlockedIP, EnrichmentCache, ExternalIntegration, Incident, IncidentGroup, IncidentNote, NotificationWebhook, PlaybookArtifact, Report, SOCUser, SuppressionRule, TriageRule, UserPreferences
 from app.schemas import (
+    AlertChannelCreate,
+    AlertChannelResponse,
     AnalysisResponse,
+    BlockIPRequest,
+    BlockIPResponse,
+    BlockedIPEntry,
     DashboardStats,
     EnrichResponse,
     IncidentDetailResponse,
+    IncidentGroupResponse,
     IncidentNoteCreate,
     IncidentNoteResponse,
     IncidentReport,
     IncidentRequest,
     IncidentUpdate,
+    IntegrationCreate,
+    IntegrationResponse,
+    IntegrationSyncResponse,
     MitigationRequest,
     MitigationResponse,
+    PreferencesResponse,
+    PreferencesUpdate,
+    ReportGenerateResponse,
+    ReportResponse,
+    SuppressionRuleCreate,
+    SuppressionRuleResponse,
     TriageRuleCreate,
     TriageRuleResponse,
+    UnblockRequest,
+    UnblockResponse,
+    UserCreate,
+    UserResponse,
+    UserUpdate,
     WebhookCreate,
     WebhookResponse,
 )
@@ -74,12 +100,34 @@ async def lifespan(_app: FastAPI):
     _main_loop = asyncio.get_running_loop()
     _app.state.limiter = limiter
     instrumentator.expose(_app, include_in_schema=False)
+    _seed_admin_user()
     yield
     logger.info("Shutting down — disposing database engine and flushing logs")
     engine.dispose()
 
 
-app = FastAPI(title="incident-engine", version="0.5.0", lifespan=lifespan)
+def _seed_admin_user() -> None:
+    from app.database import SessionLocal as _SessionLocal
+    db = _SessionLocal()
+    try:
+        existing = db.query(SOCUser).filter(SOCUser.username == "admin").first()
+        if not existing:
+            admin_pass = os.getenv("ADMIN_PASSWORD", "admin")
+            user = SOCUser(
+                username="admin",
+                password_hash=get_password_hash(admin_pass),
+                role="admin",
+            )
+            db.add(user)
+            db.commit()
+            logger.info("Seeded default admin user")
+    except Exception:
+        logger.exception("Failed to seed admin user")
+    finally:
+        db.close()
+
+
+app = FastAPI(title="incident-engine", version="0.12.0", lifespan=lifespan)
 
 
 @app.websocket("/ws/alerts")
@@ -145,6 +193,9 @@ def _incident_to_dict(i: Incident) -> dict:
         "assigned_team": i.assigned_team or "",
         "priority": i.priority or 0,
         "top_contributing_factors": i.top_contributing_factors or {},
+        "suppressed": i.suppressed or False,
+        "suppression_reason": i.suppression_reason or "",
+        "group_id": i.group_id,
         "timestamp": i.created_at.isoformat() if i.created_at else None,
     }
 
@@ -183,14 +234,114 @@ def healthcheck(db: Session = Depends(get_db)) -> dict:
 # -- Auth --------------------------------------------------------------------
 
 @app.post("/api/v1/auth/token")
-def login(username: str = "analyst", password: str = "") -> dict:
-    from app.core.auth import verify_password
-    admin_user = os.getenv("ADMIN_USER", "analyst")
-    admin_pass = os.getenv("ADMIN_PASSWORD", "")
-    if username != admin_user or not verify_password(password, admin_pass) if admin_pass else password != admin_pass:
-        raise HTTPException(status_code=401, detail="Invalid credentials")
-    token = create_access_token({"sub": username})
+def login(username: str = "analyst", password: str = "", db: Session = Depends(get_db)) -> dict:
+    user = db.query(SOCUser).filter(SOCUser.username == username).first()
+    if user:
+        if not verify_password(password, user.password_hash):
+            raise HTTPException(status_code=401, detail="Invalid credentials")
+        role = user.role
+    else:
+        admin_user = os.getenv("ADMIN_USER", "analyst")
+        admin_pass = os.getenv("ADMIN_PASSWORD", "")
+        if username != admin_user or password != admin_pass:
+            raise HTTPException(status_code=401, detail="Invalid credentials")
+        role = "admin"
+    token = create_access_token({"sub": username, "role": role})
     return {"access_token": token, "token_type": "bearer"}
+
+
+# -- User Management ----------------------------------------------------------
+
+@app.get("/api/v1/users", response_model=list[UserResponse])
+def list_users(
+    _user: AuthUser = Depends(require_role("admin")),
+    db: Session = Depends(get_db),
+) -> list[SOCUser]:
+    return db.query(SOCUser).order_by(SOCUser.created_at.desc()).all()
+
+
+@app.post("/api/v1/users", response_model=UserResponse, status_code=status.HTTP_201_CREATED)
+def create_user(
+    user_in: UserCreate,
+    _user: AuthUser = Depends(require_role("admin")),
+    db: Session = Depends(get_db),
+) -> SOCUser:
+    existing = db.query(SOCUser).filter(SOCUser.username == user_in.username).first()
+    if existing:
+        raise HTTPException(status_code=409, detail="Username already exists")
+    db_user = SOCUser(
+        username=user_in.username,
+        password_hash=get_password_hash(user_in.password),
+        role=user_in.role,
+    )
+    db.add(db_user)
+    db.commit()
+    db.refresh(db_user)
+    return db_user
+
+
+@app.patch("/api/v1/users/{user_id}", response_model=UserResponse)
+def update_user(
+    user_id: int,
+    user_in: UserUpdate,
+    _user: AuthUser = Depends(require_role("admin")),
+    db: Session = Depends(get_db),
+) -> SOCUser:
+    db_user = db.query(SOCUser).filter(SOCUser.id == user_id).first()
+    if not db_user:
+        raise HTTPException(status_code=404, detail="User not found")
+    if user_in.password:
+        db_user.password_hash = get_password_hash(user_in.password)
+    if user_in.role:
+        db_user.role = user_in.role
+    db.commit()
+    db.refresh(db_user)
+    return db_user
+
+
+@app.delete("/api/v1/users/{user_id}", status_code=status.HTTP_204_NO_CONTENT)
+def delete_user(
+    user_id: int,
+    _user: AuthUser = Depends(require_role("admin")),
+    db: Session = Depends(get_db),
+) -> None:
+    db_user = db.query(SOCUser).filter(SOCUser.id == user_id).first()
+    if not db_user:
+        raise HTTPException(status_code=404, detail="User not found")
+    if db_user.username == "admin":
+        raise HTTPException(status_code=400, detail="Cannot delete admin user")
+    db.delete(db_user)
+    db.commit()
+
+
+# -- User Preferences ---------------------------------------------------------
+
+@app.get("/api/v1/preferences", response_model=PreferencesResponse)
+def get_preferences(
+    _user: AuthUser = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> dict:
+    prefs = db.query(UserPreferences).filter(UserPreferences.username == _user.username).first()
+    if not prefs:
+        return {"username": _user.username, "preferences": {}}
+    return {"username": prefs.username, "preferences": prefs.preferences}
+
+
+@app.put("/api/v1/preferences", response_model=PreferencesResponse)
+def update_preferences(
+    prefs_in: PreferencesUpdate,
+    _user: AuthUser = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> dict:
+    db_prefs = db.query(UserPreferences).filter(UserPreferences.username == _user.username).first()
+    if not db_prefs:
+        db_prefs = UserPreferences(username=_user.username, preferences=prefs_in.preferences)
+        db.add(db_prefs)
+    else:
+        db_prefs.preferences = prefs_in.preferences
+    db.commit()
+    db.refresh(db_prefs)
+    return {"username": db_prefs.username, "preferences": db_prefs.preferences}
 
 
 # -- Analyze -----------------------------------------------------------------
@@ -201,7 +352,7 @@ def analyze(
     request: Request,
     incident_req: IncidentRequest,
     background_tasks: BackgroundTasks,
-    _user: str = Depends(get_current_user),
+    _user: AuthUser = Depends(get_current_user),
     db: Session = Depends(get_db),
 ) -> AnalysisResponse:
     risk_score, disposition = process_and_score_incident(incident_req.log_data)
@@ -254,6 +405,25 @@ def analyze(
             _main_loop,
         )
 
+    suppressed_flag, suppress_reason = evaluate_suppression({
+        "ticket_id": incident_req.ticket_id,
+        "source_ip": incident_req.source_ip,
+        "destination_ip": incident_req.destination_ip,
+        "alert_type": incident_req.alert_type,
+        "risk_score": risk_score,
+        "disposition": disposition,
+    })
+    if suppressed_flag:
+        incident.suppressed = True
+        incident.suppression_reason = suppress_reason
+        db.commit()
+        logger.info("Incident %s suppressed: %s", incident_req.ticket_id, suppress_reason)
+
+    group_id = find_or_create_group(incident_req.source_ip, incident_req.alert_type)
+    if group_id:
+        incident.group_id = group_id
+        db.commit()
+
     if disposition in ("Threat", "Suspicious"):
         background_tasks.add_task(
             dispatch_webhooks,
@@ -269,6 +439,26 @@ def analyze(
             },
         )
 
+    if risk_score >= 0.7:
+        block_result = block_ip(
+            ip=incident_req.source_ip,
+            reason=f"Auto-block: {incident_req.alert_type} risk={risk_score:.4f}",
+            duration_minutes=60,
+            ticket_id=incident_req.ticket_id,
+        )
+        if block_result["status"] == "blocked":
+            db_block = BlockedIP(
+                ip_address=incident_req.source_ip,
+                blocked_by="auto",
+                block_source=block_result["results"][0]["backend"],
+                ticket_id=incident_req.ticket_id,
+                reason=f"Auto-block: {incident_req.alert_type} risk={risk_score:.4f}",
+                expires_at=datetime.now(timezone.utc) + timedelta(minutes=60),
+            )
+            db.add(db_block)
+            db.commit()
+            logger.info("Auto-blocked %s via %s", incident_req.source_ip, block_result["results"][0]["backend"])
+
     return AnalysisResponse(
         ticket_id=incident_req.ticket_id,
         risk_score=round(risk_score, 4),
@@ -282,7 +472,7 @@ def analyze(
 
 @app.get("/api/v1/alerts")
 def list_alerts(
-    _user: str = Depends(get_current_user),
+    _user: AuthUser = Depends(get_current_user),
     db: Session = Depends(get_db),
     limit: int = 80,
     offset: int = 0,
@@ -323,7 +513,7 @@ def list_alerts(
 @app.get("/api/v1/incidents/{ticket_id}", response_model=IncidentDetailResponse)
 def get_incident(
     ticket_id: str,
-    _user: str = Depends(get_current_user),
+    _user: AuthUser = Depends(get_current_user),
     db: Session = Depends(get_db),
 ) -> IncidentDetailResponse:
     incident = db.query(Incident).filter(Incident.ticket_id == ticket_id).first()
@@ -341,6 +531,9 @@ def get_incident(
         priority=incident.priority or 0,
         enrichment_data=incident.enrichment_data or {},
         top_contributing_factors=incident.top_contributing_factors or {},
+        suppressed=incident.suppressed or False,
+        suppression_reason=incident.suppression_reason or "",
+        group_id=incident.group_id,
         timestamp=incident.created_at,
         notes=[
             IncidentNoteResponse(
@@ -359,7 +552,7 @@ def get_incident(
 def update_incident(
     ticket_id: str,
     update: IncidentUpdate,
-    _user: str = Depends(get_current_user),
+    _user: AuthUser = Depends(get_current_user),
     db: Session = Depends(get_db),
 ) -> dict:
     incident = db.query(Incident).filter(Incident.ticket_id == ticket_id).first()
@@ -399,7 +592,7 @@ def update_incident(
 @app.get("/api/v1/incidents/{ticket_id}/correlations")
 def get_correlations(
     ticket_id: str,
-    _user: str = Depends(get_current_user),
+    _user: AuthUser = Depends(get_current_user),
     db: Session = Depends(get_db),
 ) -> list[dict]:
     incident = db.query(Incident).filter(Incident.ticket_id == ticket_id).first()
@@ -427,9 +620,169 @@ def get_correlations(
 def mitigate(
     request: Request,
     mit_req: MitigationRequest,
-    _user: str = Depends(get_current_user),
+    _user: AuthUser = Depends(get_current_user),
 ) -> MitigationResponse:
     return execute_mitigation(mit_req)
+
+
+# -- Alert Channels ----------------------------------------------------------
+
+@app.post("/api/v1/alert-channels", response_model=AlertChannelResponse, status_code=status.HTTP_201_CREATED)
+def create_alert_channel(
+    ch: AlertChannelCreate,
+    _user: AuthUser = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> AlertChannel:
+    db_ch = AlertChannel(
+        provider=ch.provider,
+        label=ch.label,
+        config=ch.config,
+        events=ch.events,
+        enabled=ch.enabled,
+    )
+    db.add(db_ch)
+    db.commit()
+    db.refresh(db_ch)
+    return db_ch
+
+
+@app.get("/api/v1/alert-channels", response_model=list[AlertChannelResponse])
+def list_alert_channels(
+    _user: AuthUser = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> list[AlertChannel]:
+    return db.query(AlertChannel).order_by(AlertChannel.created_at.desc()).all()
+
+
+@app.patch("/api/v1/alert-channels/{channel_id}", response_model=AlertChannelResponse)
+def update_alert_channel(
+    channel_id: int,
+    ch: AlertChannelCreate,
+    _user: AuthUser = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> AlertChannel:
+    db_ch = db.query(AlertChannel).filter(AlertChannel.id == channel_id).first()
+    if not db_ch:
+        raise HTTPException(status_code=404, detail="Alert channel not found")
+    db_ch.provider = ch.provider
+    db_ch.label = ch.label
+    db_ch.config = ch.config
+    db_ch.events = ch.events
+    db_ch.enabled = ch.enabled
+    db.commit()
+    db.refresh(db_ch)
+    return db_ch
+
+
+@app.delete("/api/v1/alert-channels/{channel_id}", status_code=status.HTTP_204_NO_CONTENT)
+def delete_alert_channel(
+    channel_id: int,
+    _user: AuthUser = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> None:
+    db_ch = db.query(AlertChannel).filter(AlertChannel.id == channel_id).first()
+    if not db_ch:
+        raise HTTPException(status_code=404, detail="Alert channel not found")
+    db.delete(db_ch)
+    db.commit()
+
+
+# -- External Integrations ----------------------------------------------------
+
+@app.post("/api/v1/integrations", response_model=IntegrationResponse, status_code=status.HTTP_201_CREATED)
+def create_integration(
+    integ: IntegrationCreate,
+    _user: AuthUser = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> ExternalIntegration:
+    db_integ = ExternalIntegration(
+        provider=integ.provider,
+        label=integ.label,
+        config=integ.config,
+        enabled=integ.enabled,
+    )
+    db.add(db_integ)
+    db.commit()
+    db.refresh(db_integ)
+    return db_integ
+
+
+@app.get("/api/v1/integrations", response_model=list[IntegrationResponse])
+def list_integrations(
+    _user: AuthUser = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> list[ExternalIntegration]:
+    return db.query(ExternalIntegration).order_by(ExternalIntegration.created_at.desc()).all()
+
+
+@app.patch("/api/v1/integrations/{integ_id}", response_model=IntegrationResponse)
+def update_integration(
+    integ_id: int,
+    integ: IntegrationCreate,
+    _user: AuthUser = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> ExternalIntegration:
+    db_integ = db.query(ExternalIntegration).filter(ExternalIntegration.id == integ_id).first()
+    if not db_integ:
+        raise HTTPException(status_code=404, detail="Integration not found")
+    db_integ.provider = integ.provider
+    db_integ.label = integ.label
+    db_integ.config = integ.config
+    db_integ.enabled = integ.enabled
+    db.commit()
+    db.refresh(db_integ)
+    return db_integ
+
+
+@app.delete("/api/v1/integrations/{integ_id}", status_code=status.HTTP_204_NO_CONTENT)
+def delete_integration(
+    integ_id: int,
+    _user: AuthUser = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> None:
+    db_integ = db.query(ExternalIntegration).filter(ExternalIntegration.id == integ_id).first()
+    if not db_integ:
+        raise HTTPException(status_code=404, detail="Integration not found")
+    db.delete(db_integ)
+    db.commit()
+
+
+@app.get("/api/v1/integrations/{integ_id}/health")
+def check_integration_health(
+    integ_id: int,
+    _user: AuthUser = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> dict:
+    db_integ = db.query(ExternalIntegration).filter(ExternalIntegration.id == integ_id).first()
+    if not db_integ:
+        raise HTTPException(status_code=404, detail="Integration not found")
+    checker = PROVIDER_CHECK.get(db_integ.provider)
+    if not checker:
+        return {"status": "unknown", "message": f"No health check for {db_integ.provider}"}
+    ok, msg = checker(db_integ.config)
+    status = "healthy" if ok else "unhealthy"
+    db_integ.last_health = status
+    db.commit()
+    return {"status": status, "message": msg}
+
+
+@app.post("/api/v1/integrations/{integ_id}/sync", response_model=IntegrationSyncResponse)
+def sync_integration(
+    integ_id: int,
+    _user: AuthUser = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> dict:
+    db_integ = db.query(ExternalIntegration).filter(ExternalIntegration.id == integ_id).first()
+    if not db_integ:
+        raise HTTPException(status_code=404, detail="Integration not found")
+    syncer = PROVIDER_SYNC.get(db_integ.provider)
+    if not syncer:
+        return {"integration_id": integ_id, "provider": db_integ.provider, "status": "error", "alerts_fetched": 0, "message": f"No sync handler for {db_integ.provider}"}
+    count, msg = syncer(db_integ.config)
+    status = "ok" if count > 0 or "configured" not in msg else "skipped"
+    db_integ.last_sync_at = datetime.now(timezone.utc)
+    db.commit()
+    return {"integration_id": integ_id, "provider": db_integ.provider, "status": status, "alerts_fetched": count, "message": msg}
 
 
 # -- Webhooks ----------------------------------------------------------------
@@ -437,7 +790,7 @@ def mitigate(
 @app.post("/api/v1/webhooks", response_model=WebhookResponse, status_code=status.HTTP_201_CREATED)
 def create_webhook(
     hook: WebhookCreate,
-    _user: str = Depends(get_current_user),
+    _user: AuthUser = Depends(get_current_user),
     db: Session = Depends(get_db),
 ) -> NotificationWebhook:
     db_hook = NotificationWebhook(url=str(hook.url), events=hook.events, label=hook.label)
@@ -449,7 +802,7 @@ def create_webhook(
 
 @app.get("/api/v1/webhooks", response_model=list[WebhookResponse])
 def list_webhooks(
-    _user: str = Depends(get_current_user),
+    _user: AuthUser = Depends(get_current_user),
     db: Session = Depends(get_db),
 ) -> list[NotificationWebhook]:
     return db.query(NotificationWebhook).order_by(NotificationWebhook.created_at.desc()).all()
@@ -458,7 +811,7 @@ def list_webhooks(
 @app.delete("/api/v1/webhooks/{webhook_id}", status_code=status.HTTP_204_NO_CONTENT)
 def delete_webhook(
     webhook_id: int,
-    _user: str = Depends(get_current_user),
+    _user: AuthUser = Depends(get_current_user),
     db: Session = Depends(get_db),
 ) -> None:
     hook = db.query(NotificationWebhook).filter(NotificationWebhook.id == webhook_id).first()
@@ -473,7 +826,7 @@ def delete_webhook(
 @app.post("/api/v1/rules", response_model=TriageRuleResponse, status_code=status.HTTP_201_CREATED)
 def create_rule(
     rule: TriageRuleCreate,
-    _user: str = Depends(get_current_user),
+    _user: AuthUser = Depends(get_current_user),
     db: Session = Depends(get_db),
 ) -> TriageRule:
     db_rule = TriageRule(
@@ -491,7 +844,7 @@ def create_rule(
 
 @app.get("/api/v1/rules", response_model=list[TriageRuleResponse])
 def list_rules(
-    _user: str = Depends(get_current_user),
+    _user: AuthUser = Depends(get_current_user),
     db: Session = Depends(get_db),
 ) -> list[TriageRule]:
     return db.query(TriageRule).order_by(TriageRule.created_at.desc()).all()
@@ -501,7 +854,7 @@ def list_rules(
 def update_rule(
     rule_id: int,
     rule: TriageRuleCreate,
-    _user: str = Depends(get_current_user),
+    _user: AuthUser = Depends(get_current_user),
     db: Session = Depends(get_db),
 ) -> TriageRule:
     db_rule = db.query(TriageRule).filter(TriageRule.id == rule_id).first()
@@ -520,7 +873,7 @@ def update_rule(
 @app.delete("/api/v1/rules/{rule_id}", status_code=status.HTTP_204_NO_CONTENT)
 def delete_rule(
     rule_id: int,
-    _user: str = Depends(get_current_user),
+    _user: AuthUser = Depends(get_current_user),
     db: Session = Depends(get_db),
 ) -> None:
     db_rule = db.query(TriageRule).filter(TriageRule.id == rule_id).first()
@@ -530,12 +883,147 @@ def delete_rule(
     db.commit()
 
 
+# -- Suppression Rules --------------------------------------------------------
+
+@app.post("/api/v1/suppression-rules", response_model=SuppressionRuleResponse, status_code=status.HTTP_201_CREATED)
+def create_suppression_rule(
+    rule: SuppressionRuleCreate,
+    _user: AuthUser = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> SuppressionRule:
+    expires = None
+    if rule.expires_at:
+        try:
+            expires = datetime.fromisoformat(rule.expires_at)
+        except ValueError:
+            raise HTTPException(status_code=400, detail="Invalid datetime format for expires_at")
+
+    db_rule = SuppressionRule(
+        name=rule.name,
+        conditions=rule.conditions,
+        enabled=rule.enabled,
+        expires_at=expires,
+        reason=rule.reason,
+    )
+    db.add(db_rule)
+    db.commit()
+    db.refresh(db_rule)
+    return db_rule
+
+
+@app.get("/api/v1/suppression-rules", response_model=list[SuppressionRuleResponse])
+def list_suppression_rules(
+    _user: AuthUser = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> list[SuppressionRule]:
+    return db.query(SuppressionRule).order_by(SuppressionRule.created_at.desc()).all()
+
+
+@app.patch("/api/v1/suppression-rules/{rule_id}", response_model=SuppressionRuleResponse)
+def update_suppression_rule(
+    rule_id: int,
+    rule: SuppressionRuleCreate,
+    _user: AuthUser = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> SuppressionRule:
+    db_rule = db.query(SuppressionRule).filter(SuppressionRule.id == rule_id).first()
+    if not db_rule:
+        raise HTTPException(status_code=404, detail="Suppression rule not found")
+    expires = None
+    if rule.expires_at:
+        try:
+            expires = datetime.fromisoformat(rule.expires_at)
+        except ValueError:
+            raise HTTPException(status_code=400, detail="Invalid datetime format for expires_at")
+    db_rule.name = rule.name
+    db_rule.conditions = rule.conditions
+    db_rule.enabled = rule.enabled
+    db_rule.expires_at = expires
+    db_rule.reason = rule.reason
+    db.commit()
+    db.refresh(db_rule)
+    return db_rule
+
+
+@app.delete("/api/v1/suppression-rules/{rule_id}", status_code=status.HTTP_204_NO_CONTENT)
+def delete_suppression_rule(
+    rule_id: int,
+    _user: AuthUser = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> None:
+    db_rule = db.query(SuppressionRule).filter(SuppressionRule.id == rule_id).first()
+    if not db_rule:
+        raise HTTPException(status_code=404, detail="Suppression rule not found")
+    db.delete(db_rule)
+    db.commit()
+
+
+# -- Incident Groups ----------------------------------------------------------
+
+@app.get("/api/v1/groups", response_model=list[IncidentGroupResponse])
+def list_groups(
+    _user: AuthUser = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> list[dict]:
+    groups = db.query(IncidentGroup).order_by(IncidentGroup.created_at.desc()).all()
+    result = []
+    for g in groups:
+        count = db.query(func.count(Incident.id)).filter(Incident.group_id == g.id).scalar() or 0
+        result.append({
+            "id": g.id,
+            "name": g.name,
+            "strategy": g.strategy,
+            "time_window_minutes": g.time_window_minutes,
+            "created_at": g.created_at,
+            "incident_count": count,
+        })
+    return result
+
+
+@app.get("/api/v1/groups/{group_id}/incidents", response_model=list[IncidentDetailResponse])
+def list_group_incidents(
+    group_id: int,
+    _user: AuthUser = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> list[dict]:
+    incidents = (
+        db.query(Incident)
+        .filter(Incident.group_id == group_id)
+        .order_by(Incident.created_at.desc())
+        .all()
+    )
+    return [
+        {
+            "ticket_id": inc.ticket_id,
+            "source_ip": inc.source_ip,
+            "destination_ip": inc.destination_ip,
+            "alert_type": inc.alert_type,
+            "risk_score": round(inc.risk_score, 4),
+            "disposition": inc.disposition,
+            "status": inc.status,
+            "assigned_team": inc.assigned_team or "",
+            "priority": inc.priority or 0,
+            "enrichment_data": inc.enrichment_data or {},
+            "top_contributing_factors": inc.top_contributing_factors or {},
+            "suppressed": inc.suppressed or False,
+            "suppression_reason": inc.suppression_reason or "",
+            "group_id": inc.group_id,
+            "timestamp": inc.created_at,
+            "notes": [
+                {"id": n.id, "ticket_id": n.ticket_id, "content": n.content, "author": n.author, "created_at": n.created_at}
+                for n in inc.notes
+            ],
+        }
+        for inc in incidents
+    ]
+
+
 # -- Enrichment ---------------------------------------------------------------
 
 @app.post("/api/v1/enrich/{ticket_id}", response_model=EnrichResponse)
 def enrich_incident(
     ticket_id: str,
-    _user: str = Depends(get_current_user),
+    _user: AuthUser = Depends(get_current_user),
     db: Session = Depends(get_db),
 ) -> dict:
     incident = db.query(Incident).filter(Incident.ticket_id == ticket_id).first()
@@ -551,7 +1039,7 @@ def enrich_incident(
 
 @app.get("/api/v1/reports/summary", response_model=DashboardStats)
 def dashboard_summary(
-    _user: str = Depends(get_current_user),
+    _user: AuthUser = Depends(get_current_user),
     db: Session = Depends(get_db),
 ) -> dict:
     total = db.query(func.count(Incident.id)).scalar() or 0
@@ -571,7 +1059,6 @@ def dashboard_summary(
     latest = db.query(Incident.created_at).order_by(Incident.created_at.desc()).first()
     latest_ts = latest[0].isoformat() if latest and latest[0] else None
 
-    from datetime import datetime, timedelta, timezone
     cutoff = datetime.now(timezone.utc) - timedelta(hours=24)
     recent = db.query(func.count(Incident.id)).filter(Incident.created_at >= cutoff).scalar() or 0
 
@@ -588,7 +1075,7 @@ def dashboard_summary(
 @app.get("/api/v1/reports/incidents/{ticket_id}", response_model=IncidentReport)
 def incident_report(
     ticket_id: str,
-    _user: str = Depends(get_current_user),
+    _user: AuthUser = Depends(get_current_user),
     db: Session = Depends(get_db),
 ) -> dict:
     incident = db.query(Incident).filter(Incident.ticket_id == ticket_id).first()
@@ -623,3 +1110,122 @@ def incident_report(
         ],
         "playbooks": playbooks,
     }
+
+
+# -- PDF Reports --------------------------------------------------------------
+
+
+@app.post("/api/v1/reports/generate/{report_type}", response_model=ReportGenerateResponse)
+def generate_report(
+    report_type: str,
+    _user: AuthUser = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> dict:
+    generator = GENERATORS.get(report_type)
+    if not generator:
+        raise HTTPException(status_code=400, detail=f"Unknown report type '{report_type}'. Valid: {list(GENERATORS.keys())}")
+    result = generator()
+    db_report = Report(
+        report_type=result["report_type"],
+        title=result["title"],
+        period_start=datetime.fromisoformat(result["period_start"]),
+        period_end=datetime.fromisoformat(result["period_end"]),
+        file_path=result["file_path"],
+        stats=result["stats"],
+    )
+    db.add(db_report)
+    db.commit()
+    return result
+
+
+@app.get("/api/v1/reports", response_model=list[ReportResponse])
+def list_reports(
+    _user: AuthUser = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> list[Report]:
+    return db.query(Report).order_by(Report.created_at.desc()).all()
+
+
+@app.get("/api/v1/reports/{report_id}/download")
+def download_report(
+    report_id: int,
+    _user: AuthUser = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    report = db.query(Report).filter(Report.id == report_id).first()
+    if not report:
+        raise HTTPException(status_code=404, detail="Report not found")
+    filepath = Path(report.file_path)
+    if not filepath.exists():
+        raise HTTPException(status_code=404, detail="Report file not found on disk")
+    from fastapi.responses import FileResponse
+    return FileResponse(str(filepath), media_type="application/pdf", filename=filepath.name)
+
+
+# -- Remediation (Block/Unblock IPs) ------------------------------------------
+
+
+@app.post("/api/v1/remediate/block", response_model=BlockIPResponse)
+def block_ip_endpoint(
+    req: BlockIPRequest,
+    _user: AuthUser = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> dict:
+    result = block_ip(
+        ip=req.ip_address,
+        reason=req.reason,
+        duration_minutes=req.duration_minutes,
+        ticket_id=req.ticket_id,
+    )
+    if result["status"] == "blocked":
+        success_results = [r for r in result["results"] if r["success"]]
+        db_block = BlockedIP(
+            ip_address=req.ip_address,
+            blocked_by="manual",
+            block_source=success_results[0]["backend"] if success_results else "unknown",
+            ticket_id=req.ticket_id,
+            reason=req.reason or "Manual block",
+            expires_at=datetime.now(timezone.utc) + timedelta(minutes=req.duration_minutes),
+        )
+        db.add(db_block)
+        db.commit()
+
+        logger.info("Manual block %s via %s", req.ip_address, success_results[0]["backend"] if success_results else "unknown")
+
+    return {
+        "status": result["status"],
+        "ip_address": result["ip_address"],
+        "block_source": result["results"][0]["backend"] if result["results"] else "unknown",
+        "expires_at": result.get("expires_at"),
+        "details": result["results"][0]["message"] if result["results"] else "No backends available",
+    }
+
+
+@app.post("/api/v1/remediate/unblock", response_model=UnblockResponse)
+def unblock_ip_endpoint(
+    req: UnblockRequest,
+    _user: AuthUser = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> dict:
+    result = unblock_ip(ip=req.ip_address)
+    if result["status"] == "unblocked":
+        db.query(BlockedIP).filter(
+            BlockedIP.ip_address == req.ip_address,
+            BlockedIP.unblocked_at.is_(None),
+        ).update({"unblocked_at": datetime.now(timezone.utc)})
+        db.commit()
+        logger.info("Unblocked %s", req.ip_address)
+
+    return {
+        "status": result["status"],
+        "ip_address": result["ip_address"],
+        "details": result["results"][0]["message"] if result["results"] else "No backends available",
+    }
+
+
+@app.get("/api/v1/remediate/blocked", response_model=list[BlockedIPEntry])
+def list_blocked_ips(
+    _user: AuthUser = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> list[BlockedIP]:
+    return db.query(BlockedIP).filter(BlockedIP.unblocked_at.is_(None)).order_by(BlockedIP.blocked_at.desc()).all()

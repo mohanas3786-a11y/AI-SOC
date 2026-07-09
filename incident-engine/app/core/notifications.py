@@ -2,12 +2,13 @@ from __future__ import annotations
 
 import json
 import logging
-import urllib.request
 import urllib.error
+import urllib.request
 from typing import Any
 
+from app.core.alerting import PROVIDER_DISPATCH
 from app.database import SessionLocal
-from app.models import NotificationWebhook
+from app.models import AlertChannel, NotificationWebhook
 
 logger = logging.getLogger(__name__)
 
@@ -68,29 +69,48 @@ def dispatch_webhooks(event: str, incident: dict[str, Any]) -> None:
         hooks = db.query(NotificationWebhook).filter(
             NotificationWebhook.events.contains(event)
         ).all()
+        channels = db.query(AlertChannel).filter(
+            AlertChannel.enabled.is_(True),
+            AlertChannel.events.contains(event),
+        ).all()
     except Exception:
-        logger.exception("Failed to query webhooks for event %s", event)
+        logger.exception("Failed to query notification targets for event %s", event)
         return
     finally:
         db.close()
 
-    if not hooks:
-        return
+    if hooks:
+        payload = _format_slack(incident)
+        data = json.dumps(payload).encode("utf-8")
+        for hook in hooks:
+            try:
+                req = urllib.request.Request(
+                    hook.url,
+                    data=data,
+                    headers={"Content-Type": "application/json"},
+                    method="POST",
+                )
+                urllib.request.urlopen(req, timeout=10)
+                logger.info("Webhook %s notified for event %s", hook.id, event)
+            except urllib.error.HTTPError as e:
+                logger.warning("Webhook %s returned HTTP %s", hook.id, e.code)
+            except Exception:
+                logger.exception("Webhook %s dispatch failed", hook.id)
 
-    payload = _format_slack(incident)
-    data = json.dumps(payload).encode("utf-8")
-
-    for hook in hooks:
+    for ch in channels:
+        handler = PROVIDER_DISPATCH.get(ch.provider)
+        if not handler:
+            logger.warning("Unknown alert provider %s for channel %s", ch.provider, ch.id)
+            continue
         try:
-            req = urllib.request.Request(
-                hook.url,
-                data=data,
-                headers={"Content-Type": "application/json"},
-                method="POST",
-            )
-            urllib.request.urlopen(req, timeout=10)
-            logger.info("Webhook %s notified for event %s", hook.id, event)
-        except urllib.error.HTTPError as e:
-            logger.warning("Webhook %s returned HTTP %s", hook.id, e.code)
+            to = ch.config.get("to", "")
+            if not to:
+                logger.warning("Alert channel %s has no target address", ch.id)
+                continue
+            success, msg = handler(to, incident, ch.config)
+            if success:
+                logger.info("Alert channel %s (%s) notified for %s", ch.id, ch.provider, event)
+            else:
+                logger.warning("Alert channel %s (%s) failed: %s", ch.id, ch.provider, msg)
         except Exception:
-            logger.exception("Webhook %s dispatch failed", hook.id)
+            logger.exception("Alert channel %s dispatch failed", ch.id)

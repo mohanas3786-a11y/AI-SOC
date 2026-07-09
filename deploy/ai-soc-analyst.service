@@ -1,0 +1,25 @@
+[Unit]
+Description=AI-SOC Analyst — AI-Powered Security Operations Center
+Documentation=https://github.com/anomalyco/ai-soc-analyst
+After=network.target network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=ai-soc
+Group=ai-soc
+WorkingDirectory=/opt/ai-soc-analyst/incident-engine
+Environment=PATH=/opt/ai-soc-analyst/venv/bin:/usr/local/bin:/usr/bin
+EnvironmentFile=/opt/ai-soc-analyst/.env
+ExecStart=/opt/ai-soc-analyst/venv/bin/uvicorn app.main:app --host 0.0.0.0 --port 8000 --workers 2 --log-level info
+ExecReload=/bin/kill -HUP $MAINPID
+Restart=always
+RestartSec=10
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=ai-soc-analyst
+AmbientCapabilities=CAP_NET_RAW CAP_NET_ADMIN
+LimitNOFILE=65536
+
+[Install]
+WantedBy=multi-user.target

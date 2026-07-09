@@ -96,6 +96,9 @@ class IncidentDetailResponse(BaseModel):
     priority: int = 0
     enrichment_data: dict[str, Any] = {}
     top_contributing_factors: dict[str, Any]
+    suppressed: bool = False
+    suppression_reason: str = ""
+    group_id: int | None = None
     timestamp: datetime | None
     notes: list[IncidentNoteResponse] = []
 
@@ -177,3 +180,176 @@ class IncidentReport(BaseModel):
 class EnrichResponse(BaseModel):
     ticket_id: str
     enrichment: dict[str, Any]
+
+
+class AlertChannelCreate(BaseModel):
+    provider: str = Field(..., pattern=r"^(email|sms|telegram)$")
+    label: str = ""
+    config: dict[str, Any] = Field(default_factory=dict)
+    events: list[str] = ["threat"]
+    enabled: bool = True
+
+
+class AlertChannelResponse(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    provider: str
+    label: str
+    config: dict[str, Any]
+    events: list[str]
+    enabled: bool
+    created_at: datetime
+    updated_at: datetime
+
+
+class SuppressionRuleCreate(BaseModel):
+    name: str = Field(..., min_length=1, max_length=128)
+    conditions: dict[str, Any] = Field(default_factory=dict)
+    enabled: bool = True
+    expires_at: str | None = None
+    reason: str = ""
+
+
+class SuppressionRuleResponse(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    name: str
+    conditions: dict[str, Any]
+    enabled: bool
+    expires_at: datetime | None = None
+    reason: str
+    created_at: datetime
+    updated_at: datetime
+
+
+class IncidentGroupResponse(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    name: str
+    strategy: str
+    time_window_minutes: int
+    created_at: datetime
+    incident_count: int = 0
+
+
+class ReportResponse(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    report_type: str
+    title: str
+    period_start: datetime | None = None
+    period_end: datetime | None = None
+    file_path: str
+    stats: dict[str, Any] = {}
+    created_at: datetime
+
+
+class ReportGenerateResponse(BaseModel):
+    report_type: str
+    title: str
+    period_start: str
+    period_end: str
+    file_path: str
+    stats: dict[str, Any]
+
+
+class BlockIPRequest(BaseModel):
+    ip_address: str
+    reason: str = ""
+    duration_minutes: int = 1440
+    ticket_id: str | None = None
+
+
+class BlockIPResponse(BaseModel):
+    status: str
+    ip_address: str
+    block_source: str
+    expires_at: str | None = None
+    details: str = ""
+
+
+class UnblockRequest(BaseModel):
+    ip_address: str
+
+
+class UnblockResponse(BaseModel):
+    status: str
+    ip_address: str
+    details: str = ""
+
+
+class IntegrationCreate(BaseModel):
+    provider: str = Field(..., pattern=r"^(m365_defender|google_workspace|sentinelone|crowdstrike)$")
+    label: str = ""
+    config: dict[str, Any] = Field(default_factory=dict)
+    enabled: bool = True
+
+
+class IntegrationResponse(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    provider: str
+    label: str
+    config: dict[str, Any]
+    enabled: bool
+    last_sync_at: datetime | None = None
+    last_health: str = "unknown"
+    created_at: datetime
+    updated_at: datetime
+
+
+class IntegrationSyncResponse(BaseModel):
+    integration_id: int
+    provider: str
+    status: str
+    alerts_fetched: int = 0
+    message: str = ""
+
+
+class UserCreate(BaseModel):
+    username: str = Field(..., min_length=3, max_length=64, pattern=r"^[a-zA-Z0-9_\-]+$")
+    password: str = Field(..., min_length=8, max_length=128)
+    role: str = Field(default="analyst", pattern=r"^(admin|analyst|viewer)$")
+
+
+class UserResponse(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    username: str
+    role: str
+    created_at: datetime
+    updated_at: datetime
+
+
+class UserUpdate(BaseModel):
+    password: str | None = None
+    role: str | None = None
+
+
+class PreferencesUpdate(BaseModel):
+    preferences: dict[str, Any]
+
+
+class PreferencesResponse(BaseModel):
+    username: str
+    preferences: dict[str, Any]
+
+
+class BlockedIPEntry(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    ip_address: str
+    blocked_by: str
+    block_source: str
+    ticket_id: str | None = None
+    reason: str
+    blocked_at: datetime
+    expires_at: datetime | None = None
+    unblocked_at: datetime | None = None
