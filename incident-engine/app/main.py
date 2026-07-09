@@ -26,6 +26,7 @@ from app.core.enrichment import enrich_ip
 from app.core.integrations import PROVIDER_CHECK, PROVIDER_SYNC
 from app.core.remediation import block_ip, unblock_ip
 from app.core.reporting import GENERATORS
+from app.core.retraining import retrain_model
 from app.core.suppression import evaluate_suppression
 from app.core.grouping import find_or_create_group
 from app.core.log_config import CorrelationIDMiddleware, setup_logging
@@ -64,6 +65,7 @@ from app.schemas import (
     SuppressionRuleResponse,
     TriageRuleCreate,
     TriageRuleResponse,
+    RetrainResponse,
     UnblockRequest,
     UnblockResponse,
     UserCreate,
@@ -1229,3 +1231,17 @@ def list_blocked_ips(
     db: Session = Depends(get_db),
 ) -> list[BlockedIP]:
     return db.query(BlockedIP).filter(BlockedIP.unblocked_at.is_(None)).order_by(BlockedIP.blocked_at.desc()).all()
+
+
+# -- Model Retraining ---------------------------------------------------------
+
+@app.post("/api/v1/admin/retrain", response_model=RetrainResponse)
+@limiter.limit("1/minute")
+def retrain_model_endpoint(
+    request: Request,
+    _user: AuthUser = Depends(require_role("admin")),
+) -> RetrainResponse:
+    logger.info("Model retraining requested by admin user %s", _user.username)
+    result = retrain_model()
+    logger.info("Model retraining completed with status=%s", result["status"])
+    return RetrainResponse(**result)

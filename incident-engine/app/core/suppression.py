@@ -41,7 +41,7 @@ def evaluate_suppression(incident: dict[str, Any]) -> tuple[bool, str]:
         db.close()
 
     for rule in rules:
-        if rule.expires_at and now > rule.expires_at:
+        if rule.expires_at and now.replace(tzinfo=None) > rule.expires_at:
             continue
         if _matches(rule.conditions, incident):
             reason = rule.reason or f"Suppressed by rule '{rule.name}'"

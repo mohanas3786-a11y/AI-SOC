@@ -1,5 +1,6 @@
-import { Activity, Shield, AlertTriangle, Server } from "lucide-react";
+import { Activity, Shield, AlertTriangle, Server, LogOut, Loader2 } from "lucide-react";
 import { IncidentProvider } from "./context/IncidentContext";
+import { AuthProvider, useAuth } from "./context/AuthContext";
 import useSocketPolling from "./hooks/useSocketPolling";
 import ErrorBoundary from "./components/ErrorBoundary";
 import ThreatStream from "./components/ThreatStream";
@@ -7,6 +8,7 @@ import ShapExplainer from "./components/ShapExplainer";
 import SoarController from "./components/SoarController";
 import TimelineChart from "./components/TimelineChart";
 import IncidentDetail from "./components/IncidentDetail";
+import LoginPage from "./components/LoginPage";
 
 function SummaryCards({ incidents }) {
   const activeThreats = incidents.filter((i) => i.disposition === "Threat").length;
@@ -86,6 +88,7 @@ function SummaryCards({ incidents }) {
 
 function Dashboard() {
   const { incidents, loading, error } = useSocketPolling();
+  const { user, logout } = useAuth();
 
   return (
     <div className="mx-auto flex min-h-screen max-w-7xl flex-col p-6">
@@ -102,6 +105,16 @@ function Dashboard() {
               {error}
             </span>
           )}
+          <span className="hidden text-xs text-zinc-500 sm:inline">
+            {user?.username}
+          </span>
+          <button
+            onClick={logout}
+            className="flex items-center gap-1.5 rounded-md bg-zinc-800/60 px-2.5 py-1.5 text-xs text-zinc-400 transition-colors hover:bg-zinc-700/60 hover:text-zinc-200"
+          >
+            <LogOut className="h-3.5 w-3.5" />
+            Logout
+          </button>
           <span className="font-mono text-xs text-zinc-500">v0.3.0</span>
         </div>
       </header>
@@ -147,10 +160,32 @@ function Dashboard() {
   );
 }
 
-export default function App() {
+function AuthenticatedApp() {
+  const { isAuthenticated, loading } = useAuth();
+
+  if (loading) {
+    return (
+      <div className="flex min-h-screen items-center justify-center bg-surface">
+        <Loader2 className="h-6 w-6 animate-spin text-suspicious" />
+      </div>
+    );
+  }
+
+  if (!isAuthenticated) {
+    return <LoginPage />;
+  }
+
   return (
     <IncidentProvider>
       <Dashboard />
     </IncidentProvider>
+  );
+}
+
+export default function App() {
+  return (
+    <AuthProvider>
+      <AuthenticatedApp />
+    </AuthProvider>
   );
 }

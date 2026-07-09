@@ -353,3 +353,12 @@ class BlockedIPEntry(BaseModel):
     blocked_at: datetime
     expires_at: datetime | None = None
     unblocked_at: datetime | None = None
+
+
+class RetrainResponse(BaseModel):
+    status: str
+    accuracy: float | None = None
+    samples: int | None = None
+    training_time_seconds: float | None = None
+    feature_importance: dict[str, float] | None = None
+    message: str = ""
