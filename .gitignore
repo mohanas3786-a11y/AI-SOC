@@ -2,3 +2,17 @@ __pycache__/
 *.pyc
 .venv/
 env/
+node_modules/
+dist/
+*.db
+*.db-wal
+*.db-shm
+*.log
+incident_tickets/
+incident-engine/app/output_artifacts/
+*.joblib
+*.png
+server_err.*
+server_out.*
+.vscode/
+.idea/

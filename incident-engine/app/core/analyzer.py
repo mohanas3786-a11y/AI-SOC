@@ -11,6 +11,9 @@ import shap
 from sklearn.ensemble import IsolationForest, RandomForestClassifier
 from sklearn.pipeline import Pipeline
 
+from app.database import SessionLocal
+from app.models import Incident
+
 logger = logging.getLogger(__name__)
 
 _ASSETS_DIR = Path(__file__).resolve().parent / "assets"
@@ -62,6 +65,8 @@ FIELD_NAME_MAP: dict[str, str] = {
 
 _CLASS_LABELS: list[str] = []
 
+_REVERSE_FIELD_NAME_MAP: dict[str, str] = {v: k for k, v in FIELD_NAME_MAP.items()}
+
 
 def _resolve_field_name(incoming_key: str) -> str:
     return FIELD_NAME_MAP.get(incoming_key, incoming_key)
@@ -70,8 +75,11 @@ def _resolve_field_name(incoming_key: str) -> str:
 def _build_dataframe(log_data: dict[str, Any]) -> pd.DataFrame:
     row: dict[str, Any] = {}
     for feature in NSL_KDD_ALL_FEATURES:
-        normalized_key = _resolve_field_name(feature)
-        value = log_data.get(normalized_key, log_data.get(feature, None))
+        value = log_data.get(feature)
+        if value is None:
+            api_key = _REVERSE_FIELD_NAME_MAP.get(feature)
+            if api_key:
+                value = log_data.get(api_key)
         if value is not None:
             row[feature] = value
         else:
@@ -180,6 +188,9 @@ def compute_deep_analysis(
     risk_score: float,
     disposition: str,
     ticket_id: str,
+    source_ip: str | None = None,
+    destination_ip: str | None = None,
+    alert_type: str | None = None,
 ) -> None:
     """Background task: run TreeSHAP and write a deep-analysis ticket to disk."""
     _OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
@@ -228,6 +239,15 @@ def compute_deep_analysis(
         f"**Risk Score:** `{risk_score:.4f}`",
         f"**Disposition:** `{disposition}`",
         "",
+    ]
+    if source_ip:
+        lines.append(f"**Source IP:** `{source_ip}`")
+    if destination_ip:
+        lines.append(f"**Destination IP:** `{destination_ip}`")
+    if alert_type:
+        lines.append(f"**Alert Type:** `{alert_type}`")
+    lines += [
+        "",
         "### Top-3 Contributing Factors (SHAP)",
         "",
     ]
@@ -241,7 +261,31 @@ def compute_deep_analysis(
 
     ticket_path = _OUTPUT_DIR / f"deep_analysis_{ticket_id}.md"
     ticket_path.write_text("\n".join(lines), encoding="utf-8")
-    logger.info("Deep-analysis ticket written to %s", ticket_path)
+
+    try:
+        db = SessionLocal()
+        incident = db.query(Incident).filter(Incident.ticket_id == ticket_id).first()
+        if incident:
+            incident.risk_score = risk_score
+            incident.disposition = disposition
+            incident.top_contributing_factors = shap_values
+        else:
+            incident = Incident(
+                ticket_id=ticket_id,
+                source_ip=source_ip or "unknown",
+                destination_ip=destination_ip or "unknown",
+                alert_type=alert_type or "unknown",
+                risk_score=risk_score,
+                disposition=disposition,
+                top_contributing_factors=shap_values,
+            )
+            db.add(incident)
+        db.commit()
+        logger.info("Incident %s persisted to database", ticket_id)
+    except Exception:
+        logger.exception("Failed to persist incident %s to database", ticket_id)
+    finally:
+        db.close()
 
 
 

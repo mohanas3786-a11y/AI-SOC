@@ -1,3 +1,14 @@
-fastapi==0.110.0
-uvicorn==0.28.0
-pydantic==2.6.4
+fastapi>=0.110.0
+uvicorn>=0.28.0
+pydantic>=2.6.4
+scikit-learn>=1.4.0,<2
+shap>=0.45,<1
+pandas>=2.0,<3
+numpy>=1.24,<2
+joblib>=1.2,<2
+sqlalchemy>=2.0
+slowapi>=0.1.9
+python-jose[cryptography]>=3.3
+passlib[bcrypt]>=1.7
+python-multipart>=0.0.9
+prometheus-fastapi-instrumentator>=8.0

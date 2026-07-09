@@ -19,7 +19,7 @@ import urllib.error
 import urllib.request
 from pathlib import Path
 
-ARTIFACTS_DIR = Path(__file__).resolve().parent / "app" / "output_artifacts"
+ARTIFACTS_DIR = Path(__file__).resolve().parent / "output_artifacts"
 API_BASE = "http://localhost:8000"
 ANALYZE_ENDPOINT = f"{API_BASE}/api/v1/analyze"
 TIMEOUT_SEC = 10

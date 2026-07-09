@@ -1,14 +1,22 @@
 import { Activity, Shield, AlertTriangle, Server } from "lucide-react";
 import { IncidentProvider } from "./context/IncidentContext";
 import useSocketPolling from "./hooks/useSocketPolling";
+import ErrorBoundary from "./components/ErrorBoundary";
 import ThreatStream from "./components/ThreatStream";
 import ShapExplainer from "./components/ShapExplainer";
 import SoarController from "./components/SoarController";
+import TimelineChart from "./components/TimelineChart";
+import IncidentDetail from "./components/IncidentDetail";
 
 function SummaryCards({ incidents }) {
   const activeThreats = incidents.filter((i) => i.disposition === "Threat").length;
   const suspicious = incidents.filter((i) => i.disposition === "Suspicious").length;
   const normal = incidents.filter((i) => i.disposition === "Normal").length;
+  const hosts = new Set();
+  incidents.forEach((i) => {
+    if (i.source_ip) hosts.add(i.source_ip);
+    if (i.destination_ip) hosts.add(i.destination_ip);
+  });
 
   const cards = [
     {
@@ -31,7 +39,7 @@ function SummaryCards({ incidents }) {
     },
     {
       label: "Monitored Hosts",
-      value: 64,
+      value: hosts.size || "—",
       icon: Server,
       class: "normal",
     },
@@ -77,7 +85,7 @@ function SummaryCards({ incidents }) {
 }
 
 function Dashboard() {
-  const { incidents, loading } = useSocketPolling();
+  const { incidents, loading, error } = useSocketPolling();
 
   return (
     <div className="mx-auto flex min-h-screen max-w-7xl flex-col p-6">
@@ -88,27 +96,48 @@ function Dashboard() {
             AI-SOC Analyst
           </h1>
         </div>
-        <span className="font-mono text-xs text-zinc-500">v0.1.0</span>
+        <div className="flex items-center gap-3">
+          {error && (
+            <span className="rounded bg-zinc-800/60 px-2 py-1 font-mono text-[11px] text-zinc-500">
+              {error}
+            </span>
+          )}
+          <span className="font-mono text-xs text-zinc-500">v0.3.0</span>
+        </div>
       </header>
 
-      <SummaryCards incidents={incidents} />
+      <ErrorBoundary fallback="Summary Cards Error">
+        <SummaryCards incidents={incidents} />
+      </ErrorBoundary>
 
       <section className="mb-6 grid flex-1 grid-cols-1 gap-6 lg:grid-cols-3">
-        <div className="card lg:col-span-2">
-          <h2 className="mb-4 text-sm font-semibold uppercase tracking-wider text-zinc-400">
-            Incident Timeline
-          </h2>
-          <div className="flex h-64 items-center justify-center rounded-md border border-dashed border-zinc-700">
-            <p className="text-sm text-zinc-600">Chart placeholder</p>
-          </div>
+        <div className="lg:col-span-2">
+          <ErrorBoundary fallback="Timeline Chart Error">
+            <TimelineChart incidents={incidents} />
+          </ErrorBoundary>
         </div>
 
-        <ThreatStream incidents={incidents} loading={loading} />
+        <ErrorBoundary fallback="Incident Timeline Error">
+          <ThreatStream incidents={incidents} loading={loading} />
+        </ErrorBoundary>
       </section>
 
-      <section className="grid grid-cols-1 gap-6 lg:grid-cols-3">
-        <ShapExplainer />
-        <SoarController />
+      <section className="mb-6 grid grid-cols-1 gap-6 lg:grid-cols-4">
+        <div className="lg:col-span-1">
+          <ErrorBoundary fallback="SHAP Explainer Error">
+            <ShapExplainer />
+          </ErrorBoundary>
+        </div>
+        <div className="lg:col-span-1">
+          <ErrorBoundary fallback="Incident Detail Error">
+            <IncidentDetail />
+          </ErrorBoundary>
+        </div>
+        <div className="lg:col-span-2">
+          <ErrorBoundary fallback="SOAR Controller Error">
+            <SoarController />
+          </ErrorBoundary>
+        </div>
       </section>
 
       <footer className="mt-8 border-t border-zinc-800/60 pt-4 text-center text-xs text-zinc-600">

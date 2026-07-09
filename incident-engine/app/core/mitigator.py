@@ -8,6 +8,8 @@ import threading
 import time
 from pathlib import Path
 
+from app.database import SessionLocal
+from app.models import PlaybookArtifact
 from app.schemas import MitigationRequest, MitigationResponse
 
 logger = logging.getLogger(__name__)
@@ -126,11 +128,13 @@ def trigger_containment_playbook(
     target_ip: str,
     ticket_id: str,
     alert_type: str,
+    output_dir: str | None = None,
 ) -> list[str]:
     actions_executed: list[str] = []
+    output_path = Path(output_dir) if output_dir else _OUTPUT_DIR
 
     try:
-        _OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
+        output_path.mkdir(parents=True, exist_ok=True)
     except Exception as e:
         logger.exception("Failed to initialize the output artifacts directory framework.")
         return [f"error:directory_creation_failed:{e}"]
@@ -172,7 +176,7 @@ def trigger_containment_playbook(
 
     try:
         if tactic == "TA0040":
-            playbook_file = _OUTPUT_DIR / f"mitigate_{safe_ticket_id}.sh"
+            playbook_file = output_path / f"mitigate_{safe_ticket_id}.sh"
 
             shell_content = (
                 "#!/usr/bin/env bash\n"
@@ -202,7 +206,7 @@ def trigger_containment_playbook(
             )
 
         elif tactic == "TA0007":
-            playbook_file = _OUTPUT_DIR / f"quarantine_{safe_ticket_id}.rules"
+            playbook_file = output_path / f"quarantine_{safe_ticket_id}.rules"
 
             sid_seed = sum(ord(c) for c in safe_ticket_id) + 2000000
 
@@ -224,7 +228,7 @@ def trigger_containment_playbook(
             )
 
         elif tactic in ("TA0001", "TA0004"):
-            playbook_file = _OUTPUT_DIR / f"access_response_{safe_ticket_id}.txt"
+            playbook_file = output_path / f"access_response_{safe_ticket_id}.txt"
 
             orchestration_instructions = (
                 "=== AUTONOMOUS IDENTITY & ACCESS MANAGEMENT ORCHESTRATION INTERFACE ===\n"
@@ -250,7 +254,7 @@ def trigger_containment_playbook(
             )
 
         else:
-            playbook_file = _OUTPUT_DIR / f"manual_review_{safe_ticket_id}.md"
+            playbook_file = output_path / f"manual_review_{safe_ticket_id}.md"
 
             review_content = (
                 f"# Security Alert: Manual Review Required for Ticket {safe_ticket_id}\n"
@@ -278,6 +282,33 @@ def trigger_containment_playbook(
         )
         actions_executed.append(f"error:playbook_compilation_failed:{run_err}")
 
+    try:
+        db = SessionLocal()
+        for action_entry in actions_executed:
+            if action_entry.startswith("error:") or action_entry.startswith("skipped:"):
+                continue
+            parts = action_entry.split(":", 1)
+            if len(parts) != 2:
+                continue
+            playbook_type = parts[0]
+            file_path = parts[1]
+            file_name = file_path.split("/")[-1]
+            file_type = file_name.rsplit(".", 1)[-1] if "." in file_name else "txt"
+
+            artifact = PlaybookArtifact(
+                ticket_id=safe_ticket_id,
+                file_name=file_name,
+                file_type=file_type,
+                playbook_type=playbook_type,
+            )
+            db.add(artifact)
+        db.commit()
+        logger.info("Playbook artifacts for ticket %s persisted to database", safe_ticket_id)
+    except Exception:
+        logger.exception("Failed to persist playbook artifacts for ticket %s", safe_ticket_id)
+    finally:
+        db.close()
+
     return actions_executed
 
 
@@ -286,7 +317,7 @@ def execute_mitigation(payload: MitigationRequest) -> MitigationResponse:
         action=payload.action,
         target_ip=payload.target_ip,
         ticket_id=payload.ticket_id,
-        alert_type="unknown",
+        alert_type=payload.alert_type,
     )
 
     status = "completed" if not any(a.startswith("error:") for a in actions) else "failed"

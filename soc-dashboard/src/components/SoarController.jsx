@@ -77,6 +77,7 @@ export default function SoarController() {
   const { activeIncident } = useIncident();
   const [status, setStatus] = useState(null);
   const [clearing, setClearing] = useState(false);
+  const [deploying, setDeploying] = useState(false);
 
   const playbook = useMemo(() => buildPlaybook(activeIncident), [activeIncident]);
 
@@ -111,6 +112,35 @@ export default function SoarController() {
       text: `Override command dispatched for ${activeIncident?.ticket_id ?? "all incidents"}`
         + " — threat state forced to CONTAINED.",
     });
+  }, [activeIncident]);
+
+  const handleDeploy = useCallback(async () => {
+    if (!activeIncident) return;
+    setDeploying(true);
+    setStatus({ type: "info", text: "Deploying playbook..." });
+    try {
+      const res = await fetch("/api/v1/mitigate", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          ticket_id: activeIncident.ticket_id,
+          action: "block_ip",
+          target_ip: activeIncident.source_ip,
+          alert_type: activeIncident.alert_type,
+        }),
+      });
+      const data = await res.json();
+      if (data.status === "completed") {
+        const files = data.actions_executed.map((a) => a.split(":")[1]).join(", ");
+        setStatus({ type: "success", text: `Playbook deployed: ${files}` });
+      } else {
+        setStatus({ type: "error", text: `Deploy failed: ${data.actions_executed?.join("; ") ?? data.status}` });
+      }
+    } catch (err) {
+      setStatus({ type: "error", text: `Deploy error: ${err.message}` });
+    } finally {
+      setDeploying(false);
+    }
   }, [activeIncident]);
 
   const statusColors = {
@@ -169,11 +199,15 @@ export default function SoarController() {
         </button>
 
         <button
-          disabled={!playbook}
+          onClick={handleDeploy}
+          disabled={!playbook || deploying}
           className="inline-flex items-center gap-1.5 rounded-md border border-zinc-700 bg-zinc-800/50 px-3 py-1.5 text-xs font-medium text-zinc-300 transition-colors hover:bg-zinc-700 disabled:opacity-40"
         >
-          <Terminal className="h-3.5 w-3.5" />
-          Deploy Playbook
+          {deploying
+            ? <RefreshCw className="h-3.5 w-3.5 animate-spin" />
+            : <Terminal className="h-3.5 w-3.5" />
+          }
+          {deploying ? "Deploying..." : "Deploy Playbook"}
         </button>
       </div>
 
