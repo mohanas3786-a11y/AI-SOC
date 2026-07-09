@@ -1,4 +1,4 @@
-"""
+﻿"""
 AI-SOC Analyst — Single-command launcher.
 
 First run: interactive wizard (Telegram, Twilio, SMTP, admin creds).  Then starts the server.
@@ -48,8 +48,8 @@ def _run_wizard() -> None:
         "# Delete this file and re-run `python soc.py` to reconfigure.\n",
     ]
 
-    # ── Admin ──────────────────────────────────────────────────────────
-    print("── Admin account ────────────────────────────────")
+    # -- Admin ----------------------------------------------------------
+    print("-- Admin account --------------------------------")
     admin_user = _prompt("Admin username", default="admin")
     admin_pass = _prompt("Admin password (min 8 chars)", secret=True, default="admin")
     jwt_secret = _prompt(
@@ -64,8 +64,8 @@ def _run_wizard() -> None:
     env_lines.append(f"JWT_SECRET_KEY={jwt_secret}")
     print()
 
-    # ── Telegram ───────────────────────────────────────────────────────
-    print("── Telegram Alerts (free, recommended) ──────────")
+    # -- Telegram -------------------------------------------------------
+    print("-- Telegram Alerts (free, recommended) ----------")
     print("    1. Open Telegram, search for @BotFather")
     print("    2. Send  /newbot   and follow the prompts")
     print("    3. Copy the HTTP API token (looks like 123456:ABC-DEF1234ghIkl... )")
@@ -81,8 +81,8 @@ def _run_wizard() -> None:
         env_lines.append(f"TELEGRAM_CHAT_ID={tg_chat}")
     print()
 
-    # ── Twilio SMS ─────────────────────────────────────────────────────
-    print("── Twilio SMS (optional) ────────────────────────")
+    # -- Twilio SMS -----------------------------------------------------
+    print("-- Twilio SMS (optional) ------------------------")
     print("    Sign up at https://twilio.com, get a phone number.")
     print()
     twilio_sid = _prompt("Twilio Account SID")
@@ -96,8 +96,8 @@ def _run_wizard() -> None:
         env_lines.append(f"TWILIO_FROM={twilio_from}")
     print()
 
-    # ── SMTP Email ─────────────────────────────────────────────────────
-    print("── SMTP Email (optional) ────────────────────────")
+    # -- SMTP Email -----------------------------------------------------
+    print("-- SMTP Email (optional) ------------------------")
     print("    Use any SMTP provider (Gmail, SendGrid, your own mail server).")
     print()
     smtp_host = _prompt("SMTP host (e.g. smtp.gmail.com)")
@@ -116,8 +116,8 @@ def _run_wizard() -> None:
         env_lines.append(f"SMTP_FROM={smtp_from}")
     print()
 
-    # ── VirusTotal ─────────────────────────────────────────────────────
-    print("── VirusTotal IP Enrichment (optional) ──────────")
+    # -- VirusTotal -----------------------------------------------------
+    print("-- VirusTotal IP Enrichment (optional) ----------")
     print("    Sign up at https://virustotal.com, get a free API key.")
     print()
     vt_key = _prompt("VirusTotal API key", secret=True)
@@ -125,7 +125,7 @@ def _run_wizard() -> None:
         env_lines.append(f"VIRUSTOTAL_API_KEY={vt_key}")
     print()
 
-    # ── Write .env ─────────────────────────────────────────────────────
+    # -- Write .env -----------------------------------------------------
     env_path = _dotenv_path()
     env_lines.append("")  # trailing newline
     env_lines.append("# Rate Limiting (defaults)")
@@ -142,7 +142,7 @@ def _run_wizard() -> None:
     print(">>> Configuration saved to .env")
     print()
 
-    # ── Auto-create alert channels in DB ────────────────────────────────
+    # -- Auto-create alert channels in DB --------------------------------
     _seed_channels_via_api(
         tg_token=tg_token or "",
         tg_chat=tg_chat or "",
@@ -330,13 +330,26 @@ def _open_browser_later(port: int) -> None:
     threading.Thread(target=_delayed_open, daemon=True).start()
 
 
+def _parse_args() -> bool:
+    no_browser = False
+    skip_wizard = False
+    for arg in sys.argv[1:]:
+        if arg in ("--no-browser", "--no-open"):
+            no_browser = True
+        if arg == "--skip-wizard":
+            skip_wizard = True
+    return no_browser, skip_wizard
+
+
 def main() -> None:
-    if _is_first_run():
+    no_browser, skip_wizard = _parse_args()
+    if not skip_wizard and _is_first_run():
         _run_wizard()
     _banner()
     print(">>> Starting AI-SOC Analyst server...")
     port = int(os.environ.get("PORT", "8000"))
-    _open_browser_later(port)
+    if not no_browser:
+        _open_browser_later(port)
     _start_server()
 
 

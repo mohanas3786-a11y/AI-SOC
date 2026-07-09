@@ -16,3 +16,5 @@ server_err.*
 server_out.*
 .vscode/
 .idea/
+.env
+certs/
